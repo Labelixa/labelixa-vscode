@@ -30,6 +30,10 @@ const MESSAGE_KEY = "message_key";
  * without a page (analyzer notes). */
 const RULE_URL = "url";
 
+/** Response header of the EPL/TSPL/CPCL render endpoints: how many labels
+ * the submitted file prints. */
+const LABEL_COUNT_HEADER = "X-Label-Count";
+
 /** Quick-fix object inside a finding. */
 const FIX = "quickfix";
 const FIX_TITLE = "baslik";
@@ -47,7 +51,7 @@ const COMMAND_PARAMS = "parametreler";
 const COMMAND_RENDERED = "destekleniyor";
 
 module.exports = {
-  ERROR, FINDINGS, MESSAGE, MESSAGE_KEY, RULE_URL,
+  ERROR, FINDINGS, MESSAGE, MESSAGE_KEY, RULE_URL, LABEL_COUNT_HEADER,
   FIX, FIX_TITLE, FIX_START, FIX_END, FIX_TEXT,
   COMMAND_LIST, COMMAND_CODE, COMMAND_NAME, COMMAND_TEXT,
   COMMAND_FORMAT, COMMAND_PARAMS, COMMAND_RENDERED,

@@ -4,6 +4,35 @@ All notable changes to the Labelixa ZPL extension are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-24
+
+### Security
+- `labelixa.dpmm` accepts only 6, 8, 12 and 24. The value is part of the
+  request address, and a repository's workspace settings could point the
+  request at another API endpoint.
+
+## [0.2.0] - 2026-11-18
+
+### Added
+- EPL, TSPL and CPCL files (`.epl`, `.epl2`, `.tspl`, `.cpcl`) are linted
+  while you type and on save, with findings at their real line and column
+  in the Problems panel.
+- **Labelixa: Preview the label under the cursor** works in EPL, TSPL and
+  CPCL files. The whole file is sent and its first label is shown; when
+  the file prints more than one label the panel title says so
+  ("label 1 of 3"). These previews are always rendered at 203 dpi; the
+  `labelixa.dpmm`, `labelixa.widthIn` and `labelixa.heightIn` settings
+  apply to ZPL only.
+
+### Changed
+- The lint command is now titled **Labelixa: Lint this label file** (it
+  was "Lint this ZPL file"). Its identifier is unchanged, so key bindings
+  keep working.
+- The preview panel's title names the language for EPL, TSPL and CPCL.
+
+Hover help and quick-fixes remain ZPL only: the API has no command
+dictionary and no fixes for the other three languages.
+
 ## [0.1.8] - 2026-10-20
 
 ### Changed

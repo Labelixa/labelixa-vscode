@@ -11,10 +11,11 @@
  * Why there is no dependency on the `labelixa` npm SDK: the SDK is ESM
  * (`"type": "module"`) while the VS Code extension host loads CommonJS;
  * taking the dependency would mean adding a bundler to the repository. The
- * price is a second client, kept small in two ways: (1) only two endpoints
- * live here, a subset of the SDK; (2) the repository tests lock the path
- * strings to the SDK's, so a contract drift breaks a test instead of
- * silently rotting the published extension.
+ * price is a second client, kept small in two ways: (1) only the endpoints
+ * the editor needs live here; (2) the repository tests lock the path
+ * strings to the SDK's (and, for the EPL/TSPL/CPCL endpoints the SDK does
+ * not wrap, to the API's own routes), so a contract drift breaks a test
+ * instead of silently rotting the published extension.
  */
 "use strict";
 
@@ -24,8 +25,44 @@ const DEFAULT_BASE_URL = "https://api.labelixa.com";
 
 /** Path templates SHARED with the SDK (locked by the repository tests). */
 const RENDER_PATH = (dpmm, w, h, i) => `/v1/printers/${dpmm}dpmm/labels/${w}x${h}/${i}`;
+/** Densities the API renders. */
+const DPMM_VALUES = [6, 8, 12, 24];
+
+/**
+ * The density as a number the API knows. The setting can come from a
+ * repository's `.vscode/settings.json` and hold anything; as part of the
+ * request path, text such as `../` would address another endpoint.
+ */
+function checkDpmm(value) {
+  const n = Number(value);
+  if (DPMM_VALUES.includes(n)) return n;
+  throw new Error(`labelixa.dpmm must be one of ${DPMM_VALUES.join(", ")}`);
+}
 const DIAGNOSTICS_PATH = "/v1/diagnostics";
 const COMMANDS_PATH = "/v1/commands";
+
+/**
+ * The printer languages handled besides ZPL: VS Code language id -> the
+ * name shown to the user. The id is also the path segment of that
+ * language's endpoints (https://labelixa.com/docs/api).
+ *
+ * What these languages get is deliberately less than ZPL, because the API
+ * offers less for them: a preview and positioned findings. There is no
+ * command dictionary (so no hover help) and findings carry no quick-fix.
+ */
+const PRINTER_LANGUAGES = { epl: "EPL", tspl: "TSPL", cpcl: "CPCL" };
+
+/** Endpoints of one printer language (not wrapped by the SDK). */
+const LANGUAGE_RENDER_PATH = (language, index) => `/v1/${language}/render?index=${index}`;
+const LANGUAGE_DIAGNOSTICS_PATH = (language) => `/v1/${language}/diagnostics`;
+
+/** The API renders EPL, TSPL and CPCL at one fixed density. */
+const LANGUAGE_PREVIEW_DPI = 203;
+
+/** Is this VS Code language id one the extension lints and previews? */
+function isSupported(languageId) {
+  return languageId === "zpl" || Object.hasOwn(PRINTER_LANGUAGES, String(languageId));
+}
 
 /**
  * Hosts the API key is sent to without asking: the hosted API and the
@@ -175,6 +212,89 @@ function blockAt(text, offset) {
     }
   }
   return null;
+}
+
+// ──────────────────────────────────────────── what a preview sends ──
+
+/**
+ * Decides what the preview command sends, or what it tells the user
+ * instead. Returns `null` for a document the extension does not handle,
+ * `{ message }` when nothing must be sent, and `{ language, body }` when a
+ * request is due.
+ *
+ * ZPL sends the `^XA…^XZ` block the cursor is in (see `blockAt`).
+ *
+ * EPL, TSPL and CPCL send the WHOLE file and ask for its first label. A
+ * label in those languages is not a self-contained block: set-up lines
+ * above it (label size, gap, density, stored forms) apply to every label
+ * that follows, so cutting "the label under the cursor" out of the file
+ * would preview something the printer never prints. The API reports how
+ * many labels the file prints, and `previewTitle` shows that number, so a
+ * multi-label file is never mistaken for a single label.
+ *
+ * @param {string} languageId
+ * @param {string} text document body
+ * @param {number} offset cursor character offset
+ */
+function previewPlan(languageId, text, offset) {
+  if (!isSupported(languageId)) return null;
+  if (languageId !== "zpl") {
+    const name = PRINTER_LANGUAGES[languageId];
+    // An empty body is a 400 on the API; the request would be wasted.
+    if (!String(text).trim()) {
+      return { message: `Labelixa: this ${name} file is empty; nothing to preview.` };
+    }
+    return { language: languageId, body: text };
+  }
+  const block = blockAt(text, offset);
+  if (!block) {
+    // Not "the nearest label": the user would look at ANOTHER label while
+    // believing they are editing it.
+    return { message: "Labelixa: the cursor is not inside a ^XA…^XZ label." };
+  }
+  if (!block.closed) {
+    return { message: "Labelixa: this label has no ^XZ yet — the printer would not print it." };
+  }
+  return { language: "zpl", body: block.body };
+}
+
+/**
+ * The preview panel's title. For EPL, TSPL and CPCL it names the fixed
+ * density and, when the file prints more than one label, which one is
+ * shown — the user must not read label 1 as "the file".
+ */
+function previewTitle(language, labelCount) {
+  if (language === "zpl") return "Labelixa preview";
+  const which = labelCount > 1 ? `, label 1 of ${labelCount}` : "";
+  return `Labelixa preview: ${PRINTER_LANGUAGES[language]}${which} (${LANGUAGE_PREVIEW_DPI} dpi)`;
+}
+
+/**
+ * Runs the request `previewPlan` decided on. Returns the PNG and the panel
+ * title. The dpmm and label-size settings are sent for ZPL only: the other
+ * languages state their size in the code itself and the API has no such
+ * parameters for them.
+ */
+async function runPreview(client, plan, { dpmm, widthIn, heightIn } = {}) {
+  if (plan.language === "zpl") {
+    const png = await client.renderPng(plan.body, { dpmm, widthIn, heightIn });
+    return { png, title: previewTitle("zpl", 1) };
+  }
+  const { png, labelCount } = await client.renderLanguagePng(plan.language, plan.body);
+  return { png, title: previewTitle(plan.language, labelCount) };
+}
+
+/**
+ * Lints `text` in the document's language; returns the API's report.
+ *
+ * A blank EPL/TSPL/CPCL document answers with an empty report WITHOUT a
+ * request: the API rejects an empty body, and linting while typing would
+ * otherwise greet a new, still empty file with an error message.
+ */
+async function runLint(client, languageId, text, { dpmm, widthIn, heightIn } = {}) {
+  if (languageId === "zpl") return client.diagnostics(text, { dpmm, widthIn, heightIn });
+  if (!String(text).trim()) return { [wire.FINDINGS]: [] };
+  return client.languageDiagnostics(languageId, text);
 }
 
 // ─────────────────────────────────────────── finding → editor range ──
@@ -477,7 +597,7 @@ class Client {
    */
   async renderPng(zpl, { dpmm = 8, widthIn = 4, heightIn = 6, index = 0 } = {}) {
     const res = await this._post(
-      RENDER_PATH(dpmm, g(widthIn), g(heightIn), index), zpl);
+      RENDER_PATH(checkDpmm(dpmm), g(widthIn), g(heightIn), Number(index)), zpl);
     return new Uint8Array(await res.arrayBuffer());
   }
 
@@ -488,8 +608,37 @@ class Client {
    * says so explicitly, so an editor can lint on every save.
    */
   async diagnostics(zpl, { dpmm = 8, widthIn = 4, heightIn = 6 } = {}) {
-    const q = `?dpmm=${dpmm}&w=${g(widthIn)}&h=${g(heightIn)}`;
+    const q = `?dpmm=${checkDpmm(dpmm)}&w=${g(widthIn)}&h=${g(heightIn)}`;
     const res = await this._post(DIAGNOSTICS_PATH + q, zpl);
+    return JSON.parse(await res.text());
+  }
+
+  /**
+   * Renders one label of an EPL, TSPL or CPCL file to PNG.
+   *
+   * The whole file is the body; `index` picks which of its labels is
+   * drawn. `labelCount` is how many labels the file prints (copies
+   * included), read from the response header named in `contract.js`; 1
+   * when the header is absent or unreadable. The density is fixed by the
+   * API (203 dpi), so there is no dpmm or size option here.
+   *
+   * Like every preview, this is sent only when the user asks for it.
+   */
+  async renderLanguagePng(language, code, { index = 0 } = {}) {
+    const res = await this._post(LANGUAGE_RENDER_PATH(language, index), code);
+    const n = Number.parseInt(res.headers.get(wire.LABEL_COUNT_HEADER) || "1", 10);
+    return {
+      png: new Uint8Array(await res.arrayBuffer()),
+      labelCount: Number.isInteger(n) && n > 0 ? n : 1,
+    };
+  }
+
+  /**
+   * Lints EPL, TSPL or CPCL; same report shape as `diagnostics`, without
+   * quick-fixes. Does NOT consume label quota (only the rate limit).
+   */
+  async languageDiagnostics(language, code) {
+    const res = await this._post(LANGUAGE_DIAGNOSTICS_PATH(language), code);
     return JSON.parse(await res.text());
   }
 
@@ -513,6 +662,8 @@ class Client {
 
 module.exports = {
   DEFAULT_BASE_URL, TRUSTED_KEY_HOSTS, keyPolicy, keyOrigin, keyConsent, RENDER_PATH, DIAGNOSTICS_PATH, COMMANDS_PATH,
+  PRINTER_LANGUAGES, LANGUAGE_RENDER_PATH, LANGUAGE_DIAGNOSTICS_PATH, LANGUAGE_PREVIEW_DPI,
+  isSupported, previewPlan, previewTitle, runPreview, runLint,
   labelBlocks, blockAt, toRange, severity,
   quickfixEdit, prepareFindings, commandAt, hoverMarkdown,
   previewHtml, debounce,

@@ -1,7 +1,9 @@
 # Labelixa ZPL for VS Code
 
 See the Zebra **ZPL** label you are editing — rendered, without a printer —
-and get the label linted in the Problems panel while you work.
+and get the label linted in the Problems panel while you work. **EPL**,
+**TSPL** and **CPCL** files are previewed and linted too, with the limits
+listed [below](#epl-tspl-and-cpcl).
 
 ## Install
 
@@ -49,19 +51,57 @@ dictionary the [command reference](https://labelixa.com/zpl-commands) is
 built from. A command the preview engine does not render says so — better
 to read it here than to discover it on a blank label.
 
+## EPL, TSPL and CPCL
+
+Files ending in `.epl` / `.epl2`, `.tspl` and `.cpcl` are recognised as
+their own languages. (`.prn` stays ZPL; pick the language by hand in the
+status bar if your `.prn` file holds something else.)
+
+| | ZPL | EPL, TSPL, CPCL |
+|---|---|---|
+| Lint while typing and on save | yes | yes |
+| Preview | the `^XA … ^XZ` block under the cursor | the file's first label |
+| Preview resolution and size | from the settings | always 203 dpi; size from the code |
+| Quick-fixes | yes | no |
+| Hover help | yes | no |
+| Link from a finding to its rule page | yes | no |
+
+**Preview.** The same command, **Labelixa: Preview the label under the
+cursor**, sends the *whole file* and shows its first label. A label in
+these languages is not a self-contained block — set-up lines above it
+(size, gap, stored forms) apply to every label that follows — so the
+extension does not cut one label out of the file. When the file prints
+more than one label, the panel title says so (for example "label 1 of 3"):
+you are looking at the first, not at all of them.
+
+**203 dpi, always.** The API renders these three languages at 203 dpi and
+takes the label size from the code itself (`q`/`Q` in EPL, `SIZE` in TSPL,
+the `!` line in CPCL). `labelixa.dpmm`, `labelixa.widthIn` and
+`labelixa.heightIn` are not sent and have no effect on them.
+
+**Findings without quick-fixes, and no hover help.** The API returns
+positioned findings for these languages but no fixes and no command
+dictionary, so the extension offers neither. Both stay ZPL only.
+
+**The preview is an interpretation of the language manual.** It has not
+been verified against every printer model; treat it as a layout check, not
+as a proof.
+
 ## Quota, plainly
 
 - **Linting does not consume label quota.** It only shares the rate limit.
   That is why it can run on every save.
-- **Rendering a preview does consume quota** — so it is *never* automatic.
-  It happens only when you run the preview command.
+- **Rendering a ZPL preview does consume quota.** EPL, TSPL and CPCL
+  previews share the rate limit instead.
+- **No preview is ever automatic**, in any language. It happens only when
+  you run the preview command.
 
 Quick-fixes and hover help do not consume quota either: both are served
 from data the extension already has or from a free endpoint.
 
 Anonymous use is free and rate limited. To use your own quota, run
 **Labelixa: Set the API key** and paste your key (`lbx_…` from
-[labelixa.com/panel](https://labelixa.com/panel)).
+[labelixa.com/panel](https://labelixa.com/panel?intent=api&ref=sdk); a free account is enough).
 
 **The key is stored as a secret, not in a settings file.** Until 0.1.3 it
 was an ordinary setting, which meant it could end up in a workspace's
@@ -75,8 +115,8 @@ the first time 0.1.4 runs, and the setting is then cleared.
 |---|---|---|
 | `labelixa.apiKey` | *empty* | **Deprecated.** Use **Labelixa: Set the API key**; a value left here is moved into the secret store once and then cleared. |
 | `labelixa.baseUrl` | `https://api.labelixa.com` | Change only for a self-hosted Labelixa. User settings only (see below). |
-| `labelixa.dpmm` | `8` | Printer resolution (8 dpmm = 203 dpi). |
-| `labelixa.widthIn` / `labelixa.heightIn` | `4` / `6` | Label size in inches. |
+| `labelixa.dpmm` | `8` | Printer resolution (8 dpmm = 203 dpi). ZPL only. |
+| `labelixa.widthIn` / `labelixa.heightIn` | `4` / `6` | Label size in inches. ZPL only. |
 | `labelixa.lintOnSave` | `true` | Lint on save. |
 | `labelixa.lintWhileTyping` | `true` | Lint 700 ms after you stop typing. |
 
@@ -106,12 +146,15 @@ the first time 0.1.4 runs, and the setting is then cleared.
   is exactly as capable as the renderer behind it, no more.
 - **It sends nothing from an untrusted workspace.** A folder you opened
   only to read is not shipped to a network service; trust it first.
+- **It does not pick "the label under the cursor" in EPL, TSPL or CPCL.**
+  The first label of the file is shown; see above for why.
 - **It has no AI rewriting of your ZPL.** Quick-fixes come from the rules
   that found the problem, so they are the same every time.
 
 ## Privacy
 
-Your ZPL is sent to the Labelixa API to be rendered and checked. The
+Your label code (ZPL, EPL, TSPL or CPCL) is sent to the Labelixa API to
+be rendered and checked. The
 diagnostics endpoint is stateless: the label is not written to disk and not
 logged, and the response carries positions and codes rather than your label
 text. See [labelixa.com/security](https://labelixa.com/security).

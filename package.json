@@ -1,8 +1,8 @@
 {
   "name": "labelixa-zpl",
   "displayName": "Labelixa ZPL",
-  "description": "Preview Zebra ZPL labels and lint them while you type — the label under your cursor, rendered. No printer required.",
-  "version": "0.1.8",
+  "description": "Preview Zebra ZPL labels and lint them while you type — the label under your cursor, rendered. Also previews and lints EPL, TSPL and CPCL files. No printer required.",
+  "version": "0.2.1",
   "icon": "icon.png",
   "publisher": "labelixa",
   "license": "MIT",
@@ -27,6 +27,8 @@
     "barcode",
     "printing",
     "epl",
+    "tspl",
+    "cpcl",
     "thermal-printer"
   ],
   "engines": {
@@ -38,7 +40,10 @@
     "vscode:prepublish": "node scripts/check-publish.mjs"
   },
   "activationEvents": [
-    "onLanguage:zpl"
+    "onLanguage:zpl",
+    "onLanguage:epl",
+    "onLanguage:tspl",
+    "onLanguage:cpcl"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -61,6 +66,37 @@
           ".prn"
         ],
         "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "epl",
+        "aliases": [
+          "EPL",
+          "Eltron EPL2"
+        ],
+        "extensions": [
+          ".epl",
+          ".epl2"
+        ]
+      },
+      {
+        "id": "tspl",
+        "aliases": [
+          "TSPL",
+          "TSC TSPL2"
+        ],
+        "extensions": [
+          ".tspl"
+        ]
+      },
+      {
+        "id": "cpcl",
+        "aliases": [
+          "CPCL",
+          "Zebra CPCL"
+        ],
+        "extensions": [
+          ".cpcl"
+        ]
       }
     ],
     "commands": [
@@ -71,7 +107,7 @@
       },
       {
         "command": "labelixa.denetle",
-        "title": "Labelixa: Lint this ZPL file",
+        "title": "Labelixa: Lint this label file",
         "category": "Labelixa"
       },
       {
@@ -105,22 +141,22 @@
             12,
             24
           ],
-          "description": "Printer resolution in dots per mm (8 dpmm = 203 dpi)."
+          "description": "Printer resolution in dots per mm (8 dpmm = 203 dpi). ZPL only: EPL, TSPL and CPCL previews are always rendered at 203 dpi."
         },
         "labelixa.widthIn": {
           "type": "number",
           "default": 4,
-          "description": "Label width in inches."
+          "description": "Label width in inches. ZPL only: EPL, TSPL and CPCL files state their own size."
         },
         "labelixa.heightIn": {
           "type": "number",
           "default": 6,
-          "description": "Label height in inches."
+          "description": "Label height in inches. ZPL only: EPL, TSPL and CPCL files state their own size."
         },
         "labelixa.lintOnSave": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Lint on save. Linting does **not** consume label quota — only the shared rate limit. Rendering a preview does consume quota, and is never automatic."
+          "markdownDescription": "Lint on save. Linting does **not** consume label quota — only the shared rate limit. Rendering a ZPL preview does consume quota; no preview is ever automatic."
         },
         "labelixa.lintWhileTyping": {
           "type": "boolean",
