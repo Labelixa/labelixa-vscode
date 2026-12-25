@@ -8,12 +8,17 @@
  * for that reason it is kept as thin as possible. Every line that is not
  * thin is a decision nobody tests.
  *
- * Quota honesty (the most important rule in this file): `diagnostics`
- * (lint), `commands` (hover) and quick-fix do NOT consume label quota;
- * `renderPng` (preview) DOES. Lint may therefore run while typing, but the
- * PREVIEW IS NEVER AUTOMATIC: a request goes out only when the user runs
- * the `labelixa.onizle` command. An extension that rendered on every change
+ * Quota honesty (the most important rule in this file): lint, `commands`
+ * (hover) and quick-fix do NOT consume label quota; a ZPL preview DOES.
+ * Lint may therefore run while typing, but the PREVIEW IS NEVER AUTOMATIC,
+ * in any language: a request goes out only when the user runs the
+ * `labelixa.onizle` command. An extension that rendered on every change
  * would burn the user's monthly quota without them noticing.
+ *
+ * Languages: ZPL, EPL, TSPL and CPCL are linted and previewed (which
+ * request each one needs is decided in `core.js`). Hover help and
+ * quick-fixes are registered for ZPL only; the API has neither for the
+ * other three.
  *
  * The command identifiers `labelixa.onizle` and `labelixa.denetle` are a
  * published interface (users bind keys to them); they are kept as they are.
@@ -96,8 +101,7 @@ function reportError(e) {
 // ───────────────────────────────────────────────────────────── lint ──
 
 async function lint(document, ctx, state) {
-  if (document.languageId !== "zpl") return;
-  const s = settings();
+  if (!core.isSupported(document.languageId)) return;
   const text = document.getText();
   let report;
   try {
@@ -105,9 +109,7 @@ async function lint(document, ctx, state) {
     // line/column is exactly the editor's line/column AND a quick-fix
     // offset is a document offset; sending a block and shifting offsets
     // would create a classic off-by-N risk for no gain.
-    report = await (await client(ctx)).diagnostics(text, {
-      dpmm: s.dpmm, widthIn: s.widthIn, heightIn: s.heightIn,
-    });
+    report = await core.runLint(await client(ctx), document.languageId, text, settings());
   } catch (e) {
     // When the server cannot be reached the OLD markers are KEPT: a
     // transient 429 must not clear the findings the user sees and suggest
@@ -166,38 +168,30 @@ const hoverProvider = (ctx, state) => ({
 
 async function preview(ctx, panelBox) {
   const ed = vscode.window.activeTextEditor;
-  if (!ed || ed.document.languageId !== "zpl") return;
-  const text = ed.document.getText();
-  const block = core.blockAt(text, ed.document.offsetAt(ed.selection.active));
-  if (!block) {
-    // We do not "show the nearest label": the user would look at ANOTHER
-    // label while believing they are editing it.
-    vscode.window.showInformationMessage(
-      "Labelixa: the cursor is not inside a ^XA…^XZ label.");
+  if (!ed) return;
+  const doc = ed.document;
+  // What is sent (or what the user is told instead) is decided in core.
+  const plan = core.previewPlan(doc.languageId, doc.getText(), doc.offsetAt(ed.selection.active));
+  if (!plan) return;
+  if (plan.message) {
+    vscode.window.showInformationMessage(plan.message);
     return;
   }
-  if (!block.closed) {
-    vscode.window.showInformationMessage(
-      "Labelixa: this label has no ^XZ yet — the printer would not print it.");
-    return;
-  }
-  const s = settings();
-  let png;
+  let shot;
   try {
-    png = await (await client(ctx)).renderPng(block.body, {
-      dpmm: s.dpmm, widthIn: s.widthIn, heightIn: s.heightIn,
-    });
+    shot = await core.runPreview(await client(ctx), plan, settings());
   } catch (e) {
     reportError(e);
     return;
   }
-  const dataUrl = "data:image/png;base64," + Buffer.from(png).toString("base64");
+  const dataUrl = "data:image/png;base64," + Buffer.from(shot.png).toString("base64");
   if (!panelBox.panel) {
     panelBox.panel = vscode.window.createWebviewPanel(
       "labelixaPreview", "Labelixa preview", vscode.ViewColumn.Beside, {});
     panelBox.panel.onDidDispose(() => { panelBox.panel = null; });
   }
-  panelBox.panel.webview.html = core.previewHtml(dataUrl, "ZPL label preview");
+  panelBox.panel.title = shot.title;
+  panelBox.panel.webview.html = core.previewHtml(dataUrl, shot.title);
   panelBox.panel.reveal(vscode.ViewColumn.Beside, true);
 }
 
@@ -243,6 +237,7 @@ function activate(context) {
     return fn(...a);
   };
 
+  // Hover help and quick-fixes exist for ZPL only (see the file header).
   const selector = { language: "zpl" };
   context.subscriptions.push(
     vscode.commands.registerCommand("labelixa.onizle",
@@ -262,7 +257,7 @@ function activate(context) {
     }),
     vscode.workspace.onDidChangeTextDocument((e) => {
       if (!trusted() || !settings().lintWhileTyping) return;
-      if (e.document.languageId === "zpl") lintSoon(e.document);   // debounced
+      if (core.isSupported(e.document.languageId)) lintSoon(e.document);   // debounced
     }),
     vscode.workspace.onDidCloseTextDocument((d) => {
       state.collection.delete(d.uri);

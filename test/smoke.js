@@ -23,6 +23,17 @@ const baseUrl = process.argv[2];
 assert.ok(baseUrl, "usage: node smoke.js http://127.0.0.1:PORT");
 
 const ZPL = "^XA^FO20,20^A0N,30^FDVSCODE^FS^XZ";
+// One sample per printer language. Each prints at least one label and
+// carries one line the language does not know, so the same text serves
+// the preview and the lint. The EPL sample prints TWO labels (two `P1`).
+const SAMPLES = {
+  epl: { code: 'N\nq400\nZZ9,9\nA20,20,0,3,1,1,N,"ONE"\nP1\nN\nA20,20,0,3,1,1,N,"TWO"\nP1\n',
+         rule: "EPL1001", line: 3, labels: 2 },
+  tspl: { code: 'SIZE 50 mm,30 mm\nGAP 2 mm,0\nCLS\nFROB 1\nTEXT 20,20,"3",0,1,1,"HELLO"\nPRINT 1\n',
+          rule: "TSP1001", line: 4, labels: 1 },
+  cpcl: { code: "! 0 200 200 210 1\nFROB 1\nTEXT 4 0 30 40 HELLO\nPRINT\n",
+          rule: "CPC1001", line: 2, labels: 1 },
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const GAP = 450;                       // anonymous rate limit 3/s
 
@@ -62,6 +73,96 @@ function blockTests() {
   const p = core.blockAt(partial, partial.length);
   assert.equal(p.closed, false);
   assert.equal(p.body, partial);
+}
+
+// ─────────────────────── which request a preview is (pure logic) ──
+
+function languageTests() {
+  for (const id of ["zpl", "epl", "tspl", "cpcl"]) assert.ok(core.isSupported(id), id);
+  for (const id of ["plaintext", "json", "", undefined, "toString"]) {
+    assert.ok(!core.isSupported(id), `claimed to handle ${id}`);
+  }
+  assert.equal(core.previewPlan("plaintext", "N\nP1\n", 0), null);
+
+  // ZPL keeps its rules: the block under the cursor, or a sentence.
+  const zpl = "^XA^FDone^FS^XZ\n\n^XA^FDtwo^FS^XZ";
+  assert.deepEqual(core.previewPlan("zpl", zpl, zpl.indexOf("two")),
+                   { language: "zpl", body: "^XA^FDtwo^FS^XZ" });
+  assert.ok(core.previewPlan("zpl", zpl, zpl.indexOf("\n\n") + 1).message.includes("^XA"));
+  assert.ok(core.previewPlan("zpl", "^XA^FDtyping", 5).message.includes("^XZ"));
+
+  // EPL/TSPL/CPCL send the WHOLE file wherever the cursor is: set-up lines
+  // above a label belong to it, so a cut-out block would not be the label
+  // the printer prints.
+  for (const [id, sample] of Object.entries(SAMPLES)) {
+    for (const offset of [0, sample.code.length]) {
+      assert.deepEqual(core.previewPlan(id, sample.code, offset),
+                       { language: id, body: sample.code });
+    }
+    // A blank file sends nothing: the API would answer 400.
+    const blank = core.previewPlan(id, "  \n", 0);
+    assert.ok(blank.message.includes(core.PRINTER_LANGUAGES[id]), blank.message);
+    assert.equal(blank.body, undefined);
+  }
+
+  // The title names the language and the fixed density; a multi-label file
+  // says which label is shown, a single-label file does not invent a count.
+  assert.equal(core.previewTitle("zpl", 1), "Labelixa preview");
+  assert.equal(core.previewTitle("epl", 1), "Labelixa preview: EPL (203 dpi)");
+  assert.equal(core.previewTitle("tspl", 3), "Labelixa preview: TSPL, label 1 of 3 (203 dpi)");
+
+  assert.equal(core.LANGUAGE_RENDER_PATH("cpcl", 0), "/v1/cpcl/render?index=0");
+  assert.equal(core.LANGUAGE_DIAGNOSTICS_PATH("epl"), "/v1/epl/diagnostics");
+}
+
+// The dispatch: which client call each language makes, and with what. A
+// recording client stands in for the network here; the real endpoints are
+// exercised in `languageEndpointTests`.
+async function dispatchTests() {
+  const calls = [];
+  const fake = {
+    renderPng: async (...a) => { calls.push(["renderPng", ...a]); return new Uint8Array([1]); },
+    renderLanguagePng: async (...a) => {
+      calls.push(["renderLanguagePng", ...a]);
+      return { png: new Uint8Array([2]), labelCount: 2 };
+    },
+    diagnostics: async (...a) => { calls.push(["diagnostics", ...a]); return { diagnostics: [] }; },
+    languageDiagnostics: async (...a) => {
+      calls.push(["languageDiagnostics", ...a]);
+      return { diagnostics: [] };
+    },
+  };
+  const size = { dpmm: 12, widthIn: 2, heightIn: 1, lintOnSave: true };
+
+  const z = await core.runPreview(fake, { language: "zpl", body: "^XA^XZ" }, size);
+  assert.deepEqual(calls.pop(), ["renderPng", "^XA^XZ", { dpmm: 12, widthIn: 2, heightIn: 1 }]);
+  assert.equal(z.title, "Labelixa preview");
+
+  // The size settings are NOT passed on for the other languages.
+  const e = await core.runPreview(fake, { language: "epl", body: "N\nP1\n" }, size);
+  assert.deepEqual(calls.pop(), ["renderLanguagePng", "epl", "N\nP1\n"]);
+  assert.equal(e.title, "Labelixa preview: EPL, label 1 of 2 (203 dpi)");
+  assert.deepEqual([...e.png], [2]);
+
+  await core.runLint(fake, "zpl", "^XA^XZ", size);
+  assert.deepEqual(calls.pop(), ["diagnostics", "^XA^XZ", { dpmm: 12, widthIn: 2, heightIn: 1 }]);
+  await core.runLint(fake, "tspl", "CLS\n", size);
+  assert.deepEqual(calls.pop(), ["languageDiagnostics", "tspl", "CLS\n"]);
+
+  // A blank EPL/TSPL/CPCL file is not sent at all (the API answers 400 to
+  // an empty body, which would greet a new file with an error).
+  assert.deepEqual(await core.runLint(fake, "cpcl", " \n", size), { diagnostics: [] });
+  assert.equal(calls.length, 0, "a blank file was sent");
+
+  // The label count header: a missing or unreadable value means 1.
+  const count = async (headers) => {
+    const fetch = async () => new Response(new Uint8Array([1]), { status: 200, headers });
+    return (await new core.Client({ baseUrl, fetch }).renderLanguagePng("epl", "N")).labelCount;
+  };
+  assert.equal(await count({ "X-Label-Count": "4" }), 4);
+  assert.equal(await count({}), 1);
+  assert.equal(await count({ "X-Label-Count": "many" }), 1);
+  assert.equal(await count({ "X-Label-Count": "0" }), 1);
 }
 
 // ─────────────────────────────── finding -> editor range (0-based) ──
@@ -222,15 +323,62 @@ async function endpointTests() {
   assert.ok(withFix.fix.start >= 0 && withFix.fix.end <= broken.length);
   await sleep(GAP);
 
-  // Errors CARRY the server's own message (400: invalid density)
+  // An unsupported density never reaches the URL
+  await assert.rejects(client.renderPng(ZPL, { dpmm: 7 }), /labelixa\.dpmm/);
+  await assert.rejects(client.renderPng(ZPL, { dpmm: "8/../x" }), /labelixa\.dpmm/);
+
+  // Errors CARRY the server's own message (400: label too wide)
   try {
-    await client.renderPng(ZPL, { dpmm: 7 });
-    assert.fail("dpmm=7 should throw");
+    await client.renderPng(ZPL, { dpmm: 8, widthIn: 99 });
+    assert.fail("widthIn=99 should throw");
   } catch (e) {
     assert.ok(e instanceof core.LabelixaError, `expected LabelixaError: ${e}`);
     assert.equal(e.status, 400);
     assert.equal(e.quota, false);
     assert.ok(e.serverMessage.length > 0, "empty server text");
+  }
+}
+
+// EPL, TSPL and CPCL against the real application: one lint and one
+// preview per language. The test server runs with the three language
+// tools switched on; without them these endpoints answer 404.
+async function languageEndpointTests() {
+  const client = new core.Client({ baseUrl, version: "0.2.0" });
+  for (const [id, sample] of Object.entries(SAMPLES)) {
+    await sleep(GAP);
+    const report = await core.runLint(client, id, sample.code, {});
+    const findings = core.prepareFindings(report, sample.code.length);
+    const found = findings.find((f) => f.code === sample.rule);
+    assert.ok(found, `${id}: ${sample.rule} missing from ${JSON.stringify(report)}`);
+    // The position is the editor's: the server's 1-based line, minus one.
+    assert.equal(found.range.line, sample.line - 1, `${id}: wrong line`);
+    assert.equal(found.severity, 0, `${id}: an unknown command is an error`);
+    // The server's own sentence arrived, not the fallback to the code.
+    assert.ok(found.message && found.message !== sample.rule, `${id}: no message text`);
+    // No quick-fix is offered for these languages: the API sends none.
+    assert.ok(findings.every((f) => f.fix === null), `${id}: unexpected quick-fix`);
+
+    await sleep(GAP);
+    const plan = core.previewPlan(id, sample.code, 0);
+    const shot = await core.runPreview(client, plan, {});
+    assert.deepEqual([...shot.png.slice(0, 4)], [0x89, 0x50, 0x4e, 0x47],
+                     `${id}: no PNG signature`);
+    await sleep(GAP);
+    const direct = await client.renderLanguagePng(id, sample.code);
+    assert.equal(direct.labelCount, sample.labels, `${id}: label count`);
+    assert.equal(shot.title, core.previewTitle(id, sample.labels));
+  }
+  await sleep(GAP);
+
+  // An error answer of these endpoints carries the server's sentence too.
+  try {
+    await client.languageDiagnostics("epl", "");
+    assert.fail("an empty body should be refused");
+  } catch (e) {
+    assert.ok(e instanceof core.LabelixaError, `expected LabelixaError: ${e}`);
+    assert.equal(e.status, 400);
+    assert.ok(e.serverMessage.length > 0 && !e.serverMessage.startsWith("{"),
+              `raw error body shown: ${e.serverMessage}`);
   }
 }
 
@@ -357,17 +505,20 @@ async function redirectTest() {
 
 async function main() {
   blockTests();
+  languageTests();
+  await dispatchTests();
   rangeTests();
   quickfixTests();
   hoverTests();
   previewPageTest();
   await debounceTest();
   await endpointTests();
+  await languageEndpointTests();
   await quotaTest();
   await headerTest();
   await keyPolicyTests();
   await redirectTest();
-  console.log("smoke ok: 11 groups passed");
+  console.log("smoke ok: 14 groups passed");
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });
